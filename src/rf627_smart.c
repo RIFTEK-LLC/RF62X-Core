@@ -9,6 +9,7 @@
 #include "iostream_platform.h"
 #include "netwok_platform.h"
 #include "memory_platform.h"
+#include "endian_conv.h"
 #include "custom_string.h"
 #include "utils.h"
 
@@ -713,6 +714,28 @@ rf627_smart_profile2D_t* rf627_smart_get_profile2D(rf627_smart_t* scanner, rfBoo
                     profile->header.v1_3_standart.pixels_divider = header_from_msg.v1_3_standart.pixels_divider;
                     profile->header.v1_3_standart.alignment_with_sensor = header_from_msg.v1_3_standart.alignment_with_sensor;
                 }
+            }else if (profile->header.proto_version_major == 1 && profile->header.proto_version_minor == 4)
+            {
+                if (profile->header.data_type == SPDT_v1_4_ProfilePoly)
+                {
+                    profile->header.v1_4_polynomial.zmr = header_from_msg.v1_4_polynomial.zmr;
+                    profile->header.v1_4_polynomial.xemr = header_from_msg.v1_4_polynomial.xemr;
+                    profile->header.v1_4_polynomial.scaling_factor = header_from_msg.v1_4_polynomial.scaling_factor;
+                    profile->header.v1_4_polynomial.second_sensor_offset = header_from_msg.v1_4_polynomial.second_sensor_offset;
+                    profile->header.v1_4_polynomial.combining_mode = header_from_msg.v1_4_polynomial.combining_mode;
+                    profile->header.v1_4_polynomial.reserved_0 = header_from_msg.v1_4_polynomial.reserved_0;
+                    profile->header.v1_4_polynomial.step_count_2 = header_from_msg.v1_4_polynomial.step_count_2;
+                }else if (profile->header.data_type == SPDT_v1_4_Pixels)
+                {
+                    profile->header.v1_4_standart.zmr = header_from_msg.v1_4_standart.zmr;
+                    profile->header.v1_4_standart.xemr = header_from_msg.v1_4_standart.xemr;
+                    profile->header.v1_4_standart.discrete_value = header_from_msg.v1_4_standart.discrete_value;
+                    profile->header.v1_4_standart.reserved_0 = header_from_msg.v1_4_standart.reserved_0;
+                    profile->header.v1_4_standart.alignment_with_sensor = header_from_msg.v1_4_standart.alignment_with_sensor;
+                    profile->header.v1_4_standart.combining_mode = header_from_msg.v1_4_standart.combining_mode;
+                    profile->header.v1_4_standart.reserved_1 = header_from_msg.v1_4_standart.reserved_1;
+                    profile->header.v1_4_standart.step_count_2 = header_from_msg.v1_4_standart.step_count_2;
+                }
             }
 
             profile->header.license_hash = header_from_msg.license_hash;
@@ -1229,6 +1252,82 @@ rf627_smart_profile2D_t* rf627_smart_get_profile2D(rf627_smart_t* scanner, rfBoo
                             break;
                         }
 
+                    }
+                }
+
+                else if (profile->header.proto_version_major == 1 && profile->header.proto_version_minor == 4)
+                {
+                    const rfUint8 bytes_per_point = profile->header.bytes_per_point;
+                    const rfUint32 payload_size = profile->header.payload_size;
+                    const rfBool has_intensity = (profile->header.flags & 0x01) != 0;
+                    const rfBool is_raw = profile->header.data_type == SPDT_v1_4_Pixels;
+                    const rfBool valid_format = is_raw ? (bytes_per_point == 2 || bytes_per_point == 4) :
+                            (profile->header.data_type == SPDT_v1_4_ProfilePoly && bytes_per_point == 4);
+                    const rfUint32 point_count = valid_format ? payload_size / bytes_per_point : 0;
+
+                    if (!valid_format || profile->header.data_offset != profile_header_size ||
+                        (rfUint32)nret < profile_header_size || payload_size % bytes_per_point != 0 ||
+                        payload_size + (has_intensity ? point_count : 0) > (rfUint32)nret - profile_header_size)
+                    {
+                        memory_platform.rf_free(profile);
+                        memory_platform.rf_free(RX);
+                        memory_platform.rf_free(TX);
+                        return NULL;
+                    }
+
+                    if (point_count > 0)
+                    {
+                        const rfSize sample_size = is_raw ? sizeof(rfUint32) : sizeof(rf627_old_point2D_t);
+                        void* samples = memory_platform.rf_calloc(point_count, sample_size);
+                        if (has_intensity)
+                            profile->intensity = memory_platform.rf_calloc(point_count, sizeof(rfUint8));
+
+                        if (samples == NULL || (has_intensity && profile->intensity == NULL))
+                        {
+                            memory_platform.rf_free(samples);
+                            memory_platform.rf_free(profile->intensity);
+                            memory_platform.rf_free(profile);
+                            memory_platform.rf_free(RX);
+                            memory_platform.rf_free(TX);
+                            return NULL;
+                        }
+
+                        if (is_raw)
+                            profile->pixels_v1_4_format.pixels = samples;
+                        else
+                            profile->profile_format.points = samples;
+
+                        rfUint8* sample = RX + profile_header_size;
+                        const rfUint8* intensity = sample + payload_size;
+                        for (rfUint32 point_index = 0; point_index < point_count; ++point_index)
+                        {
+                            switch (profile->header.data_type)
+                            {
+                            case SPDT_v1_4_Pixels:
+                            {
+                                const rfUint32 pixel = bytes_per_point == 2 ? get_rfUint16_from_packet(&sample, kEndianessLittle) :
+                                                                              get_rfUint32_from_packet(&sample, kEndianessLittle);
+                                profile->pixels_v1_4_format.pixels[profile->pixels_v1_4_format.pixels_count++] = pixel;
+                                if (has_intensity)
+                                    profile->intensity[profile->intensity_count++] = intensity[point_index];
+                                break;
+                            }
+                            case SPDT_v1_4_ProfilePoly:
+                            {
+                                const rfInt16 x = get_rfInt16_from_packet(&sample, kEndianessLittle);
+                                const rfUint16 z = get_rfUint16_from_packet(&sample, kEndianessLittle);
+                                if (zero_points || z != 0)
+                                {
+                                    rf627_old_point2D_t* point = &profile->profile_format.points[profile->profile_format.points_count++];
+                                    point->x = x * profile->header.v1_4_polynomial.scaling_factor;
+                                    point->z = z * profile->header.v1_4_polynomial.scaling_factor;
+                                    if (has_intensity)
+                                        profile->intensity[profile->intensity_count++] = intensity[point_index];
+                                }
+                                break;
+                            }
+                            }
+                        }
                     }
                 }
 
@@ -5348,9 +5447,10 @@ rfBool rf627_smart_get_dumps_profiles_by_service_protocol(
                 uint32_t data_size;
             }answer;
 
-            *array_count = ((answer*)result)->data_size / dump_unit_size;
+            const uint32_t dump_count = ((answer*)result)->data_size / dump_unit_size;
+            *array_count = 0;
 
-            for (uint32_t i = 0; i < *array_count; i++)
+            for (uint32_t i = 0; i < dump_count; i++)
             {
                 profile_array[i] = memory_platform.rf_calloc(1, sizeof (rf627_profile2D_t));
                 profile_array[i]->rf627smart_profile2D =
@@ -5426,6 +5526,31 @@ rfBool rf627_smart_get_dumps_profiles_by_service_protocol(
                         profile_array[i]->rf627smart_profile2D->header.v1_3_standart.pixels_divider = header_from_msg.v1_3_standart.pixels_divider;
                         profile_array[i]->rf627smart_profile2D->header.v1_3_standart.alignment_with_sensor = header_from_msg.v1_3_standart.alignment_with_sensor;
                     }
+                }
+                else if (header_from_msg.proto_version_major == 1 && header_from_msg.proto_version_minor == 4)
+                {
+                    rf627_old_profile_header_t* header = &profile_array[i]->rf627smart_profile2D->header;
+                    if (header->data_type == SPDT_v1_4_ProfilePoly)
+                    {
+                        header->v1_4_polynomial.zmr = header_from_msg.v1_4_polynomial.zmr;
+                        header->v1_4_polynomial.xemr = header_from_msg.v1_4_polynomial.xemr;
+                        header->v1_4_polynomial.scaling_factor = header_from_msg.v1_4_polynomial.scaling_factor;
+                        header->v1_4_polynomial.second_sensor_offset = header_from_msg.v1_4_polynomial.second_sensor_offset;
+                        header->v1_4_polynomial.combining_mode = header_from_msg.v1_4_polynomial.combining_mode;
+                        header->v1_4_polynomial.reserved_0 = header_from_msg.v1_4_polynomial.reserved_0;
+                        header->v1_4_polynomial.step_count_2 = header_from_msg.v1_4_polynomial.step_count_2;
+                    }else if (header->data_type == SPDT_v1_4_Pixels)
+                    {
+                        header->v1_4_standart.zmr = header_from_msg.v1_4_standart.zmr;
+                        header->v1_4_standart.xemr = header_from_msg.v1_4_standart.xemr;
+                        header->v1_4_standart.discrete_value = header_from_msg.v1_4_standart.discrete_value;
+                        header->v1_4_standart.reserved_0 = header_from_msg.v1_4_standart.reserved_0;
+                        header->v1_4_standart.alignment_with_sensor = header_from_msg.v1_4_standart.alignment_with_sensor;
+                        header->v1_4_standart.combining_mode = header_from_msg.v1_4_standart.combining_mode;
+                        header->v1_4_standart.reserved_1 = header_from_msg.v1_4_standart.reserved_1;
+                        header->v1_4_standart.step_count_2 = header_from_msg.v1_4_standart.step_count_2;
+                    }
+                    header->license_hash = header_from_msg.license_hash;
                 }
 
 
@@ -5963,7 +6088,84 @@ rfBool rf627_smart_get_dumps_profiles_by_service_protocol(
 
                         }
                     }
+                    else if (header_from_msg.proto_version_major == 1 && header_from_msg.proto_version_minor == 4)
+                    {
+                        rf627_smart_profile2D_t* profile = profile_array[i]->rf627smart_profile2D;
+                        rfUint8* packet = (rfUint8*)((answer*)result)->data + i * dump_unit_size;
+                        const rfUint32 profile_header_size = rf627_protocol_old_get_size_of_response_profile_header_packet();
+                        const rfBool zero_points = TRUE;
+                        const rfUint8 bytes_per_point = profile->header.bytes_per_point;
+                        const rfUint32 payload_size = profile->header.payload_size;
+                        const rfBool has_intensity = (profile->header.flags & 0x01) != 0;
+                        const rfBool is_raw = profile->header.data_type == SPDT_v1_4_Pixels;
+                        const rfBool valid_format = is_raw ? (bytes_per_point == 2 || bytes_per_point == 4) :
+                                (profile->header.data_type == SPDT_v1_4_ProfilePoly && bytes_per_point == 4);
+                        const rfUint32 point_count = valid_format ? payload_size / bytes_per_point : 0;
+
+                        if (!valid_format || profile->header.data_offset != profile_header_size ||
+                            dump_unit_size < profile_header_size || payload_size % bytes_per_point != 0 ||
+                            payload_size + (has_intensity ? point_count : 0) > dump_unit_size - profile_header_size)
+                        {
+                            free_profile2D(profile_array[i]);
+                            profile_array[i] = NULL;
+                            continue;
+                        }
+
+                        if (point_count > 0)
+                        {
+                            const rfSize sample_size = is_raw ? sizeof(rfUint32) : sizeof(rf627_old_point2D_t);
+                            void* samples = memory_platform.rf_calloc(point_count, sample_size);
+                            if (has_intensity)
+                                profile->intensity = memory_platform.rf_calloc(point_count, sizeof(rfUint8));
+
+                            if (samples == NULL || (has_intensity && profile->intensity == NULL))
+                            {
+                                memory_platform.rf_free(samples);
+                                free_profile2D(profile_array[i]);
+                                profile_array[i] = NULL;
+                                continue;
+                            }
+
+                            if (is_raw)
+                                profile->pixels_v1_4_format.pixels = samples;
+                            else
+                                profile->profile_format.points = samples;
+
+                            rfUint8* sample = packet + profile_header_size;
+                            const rfUint8* intensity = sample + payload_size;
+                            for (rfUint32 point_index = 0; point_index < point_count; ++point_index)
+                            {
+                                switch (profile->header.data_type)
+                                {
+                                case SPDT_v1_4_Pixels:
+                                {
+                                    const rfUint32 pixel = bytes_per_point == 2 ? get_rfUint16_from_packet(&sample, kEndianessLittle) :
+                                                                                  get_rfUint32_from_packet(&sample, kEndianessLittle);
+                                    profile->pixels_v1_4_format.pixels[profile->pixels_v1_4_format.pixels_count++] = pixel;
+                                    if (has_intensity)
+                                        profile->intensity[profile->intensity_count++] = intensity[point_index];
+                                    break;
+                                }
+                                case SPDT_v1_4_ProfilePoly:
+                                {
+                                    const rfInt16 x = get_rfInt16_from_packet(&sample, kEndianessLittle);
+                                    const rfUint16 z = get_rfUint16_from_packet(&sample, kEndianessLittle);
+                                    if (zero_points || z != 0)
+                                    {
+                                        rf627_old_point2D_t* point = &profile->profile_format.points[profile->profile_format.points_count++];
+                                        point->x = x * profile->header.v1_4_polynomial.scaling_factor;
+                                        point->z = z * profile->header.v1_4_polynomial.scaling_factor;
+                                        if (has_intensity)
+                                            profile->intensity[profile->intensity_count++] = intensity[point_index];
+                                    }
+                                    break;
+                                }
+                                }
+                            }
+                        }
+                    }
                 }
+                profile_array[(*array_count)++] = profile_array[i];
             }
 
             if (*array_count > 0)

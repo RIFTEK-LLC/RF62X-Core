@@ -436,6 +436,25 @@ typedef struct
             rfFloat     scaling_factor;
             rfUint8     reserved_0[8];
         }v1_3_polynomial;
+        struct{
+            rfUint16    zmr;
+            rfUint16    xemr;
+            rfUint16    discrete_value;
+            rfUint16    reserved_0;
+            rfUint16    alignment_with_sensor;
+            rfUint8     combining_mode;
+            rfUint8     reserved_1;
+            rfUint32    step_count_2;
+        }v1_4_standart;
+        struct{
+            rfUint16    zmr;
+            rfUint16    xemr;
+            rfFloat     scaling_factor;
+            rfUint16    second_sensor_offset;
+            rfUint8     combining_mode;
+            rfUint8     reserved_0;
+            rfUint32    step_count_2;
+        }v1_4_polynomial;
     };
 
     rfUint32    license_hash;
@@ -496,6 +515,12 @@ typedef enum
     SPDT_v1_3_ProfileTable        = 0x11,
     SPDT_v1_3_ProfilePoly         = 0x20,
 } rf627_smart_profile_data_type_v1_3_t;
+
+typedef enum
+{
+    SPDT_v1_4_Pixels              = 0x10,
+    SPDT_v1_4_ProfilePoly         = 0x20,
+} rf627_smart_profile_data_type_v1_4_t;
 
 /*! Structure to store a point of profile
  */
@@ -586,6 +611,10 @@ typedef struct
             rfUint32* pixels;
             rfUint32 pixels_count;
         }pixels_v1_3_format;
+        struct{
+            rfUint32* pixels;
+            rfUint32 pixels_count;
+        }pixels_v1_4_format;
         struct{
             rf627_old_point2D_t* points;
             rfUint32 points_count;
