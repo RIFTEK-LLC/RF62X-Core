@@ -2210,8 +2210,21 @@ rfBool convert_profile2D_to_bytes(rf627_profile2D_t *profile2D, char **bytes, ui
 
             break;
         case kRF627_SMART:
-            *data_size = 1 + profile2D->rf627smart_profile2D->header.data_offset;
-            switch (profile2D->rf627smart_profile2D->header.data_type)
+        {
+            const rf627_old_profile_header_t* header = &profile2D->rf627smart_profile2D->header;
+            const rfBool is_v1_4 = header->proto_version_major == 1 && header->proto_version_minor == 4;
+            const rfUint8 data_type = is_v1_4 && header->data_type == SPDT_v1_4_ProfilePoly
+                    ? DTY_ProfileNormal : header->data_type;
+            const uint32_t pixel_size = is_v1_4 ? sizeof(rfUint32) : sizeof(rfUint16);
+            if (is_v1_4)
+            {
+                if (header->data_offset != rf627_protocol_old_get_size_of_response_profile_header_packet() ||
+                    (header->data_type != SPDT_v1_4_Pixels && header->data_type != SPDT_v1_4_ProfilePoly))
+                    return FALSE;
+            }
+
+            *data_size = 1 + header->data_offset;
+            switch (data_type)
             {
             case DTY_ProfileNormal:
             case DTY_ProfileInterpolated:
@@ -2226,8 +2239,9 @@ rfBool convert_profile2D_to_bytes(rf627_profile2D_t *profile2D, char **bytes, ui
             case DTY_PixelsNormal:
             case DTY_PixelsInterpolated:
 
-                *data_size+=sizeof(profile2D->rf627smart_profile2D->pixels_format.pixels_count);
-                *data_size+=profile2D->rf627smart_profile2D->pixels_format.pixels_count * 2;
+                *data_size+=sizeof(rfUint32);
+                *data_size+=(is_v1_4 ? profile2D->rf627smart_profile2D->pixels_v1_4_format.pixels_count :
+                                      profile2D->rf627smart_profile2D->pixels_format.pixels_count) * pixel_size;
                 if (profile2D->rf627smart_profile2D->header.flags & 0x01){
                     *data_size+=sizeof(profile2D->rf627smart_profile2D->intensity_count);
                     *data_size+=profile2D->rf627smart_profile2D->intensity_count;
@@ -2295,6 +2309,17 @@ rfBool convert_profile2D_to_bytes(rf627_profile2D_t *profile2D, char **bytes, ui
                     memory_platform.rf_memcpy(&(*bytes)[offset], &profile2D->rf627smart_profile2D->header.v1_1_standart.reserved_0, sizeof(profile2D->rf627smart_profile2D->header.v1_1_standart.reserved_0));
                     offset+=sizeof(profile2D->rf627smart_profile2D->header.v1_1_standart.reserved_0);
                 }
+            }else if (is_v1_4)
+            {
+                if (header->data_type == SPDT_v1_4_ProfilePoly)
+                {
+                    memory_platform.rf_memcpy(&(*bytes)[offset], &header->v1_4_polynomial, sizeof(header->v1_4_polynomial));
+                    offset += sizeof(header->v1_4_polynomial);
+                }else
+                {
+                    memory_platform.rf_memcpy(&(*bytes)[offset], &header->v1_4_standart, sizeof(header->v1_4_standart));
+                    offset += sizeof(header->v1_4_standart);
+                }
             }
 
             memory_platform.rf_memcpy(&(*bytes)[offset], &profile2D->rf627smart_profile2D->header.license_hash, sizeof(profile2D->rf627smart_profile2D->header.license_hash));
@@ -2312,7 +2337,7 @@ rfBool convert_profile2D_to_bytes(rf627_profile2D_t *profile2D, char **bytes, ui
             memory_platform.rf_memcpy(&(*bytes)[offset], &profile2D->rf627smart_profile2D->header.bytes_per_point, sizeof(profile2D->rf627smart_profile2D->header.bytes_per_point));
             offset+=sizeof(profile2D->rf627smart_profile2D->header.bytes_per_point);
 
-            switch (profile2D->rf627smart_profile2D->header.data_type)
+            switch (data_type)
             {
             case DTY_ProfileNormal:
             case DTY_ProfileInterpolated:
@@ -2333,10 +2358,17 @@ rfBool convert_profile2D_to_bytes(rf627_profile2D_t *profile2D, char **bytes, ui
             case DTY_PixelsNormal:
             case DTY_PixelsInterpolated:
             {
-                memory_platform.rf_memcpy(&(*bytes)[offset], &profile2D->rf627smart_profile2D->pixels_format.pixels_count, sizeof(profile2D->rf627smart_profile2D->pixels_format.pixels_count));
-                offset+=sizeof(profile2D->rf627smart_profile2D->pixels_format.pixels_count);
-                memory_platform.rf_memcpy(&(*bytes)[offset], profile2D->rf627smart_profile2D->pixels_format.pixels, profile2D->rf627smart_profile2D->pixels_format.pixels_count * 2);
-                offset+=profile2D->rf627smart_profile2D->pixels_format.pixels_count * 2;
+                const void* pixels = is_v1_4
+                        ? (const void*)profile2D->rf627smart_profile2D->pixels_v1_4_format.pixels
+                        : (const void*)profile2D->rf627smart_profile2D->pixels_format.pixels;
+                const rfUint32 pixel_count = is_v1_4
+                        ? profile2D->rf627smart_profile2D->pixels_v1_4_format.pixels_count
+                        : profile2D->rf627smart_profile2D->pixels_format.pixels_count;
+                const uint32_t pixel_bytes = pixel_count * pixel_size;
+                memory_platform.rf_memcpy(&(*bytes)[offset], &pixel_count, sizeof(pixel_count));
+                offset+=sizeof(pixel_count);
+                memory_platform.rf_memcpy(&(*bytes)[offset], pixels, pixel_bytes);
+                offset+=pixel_bytes;
                 if (profile2D->rf627smart_profile2D->header.flags & 0x01){
                     memory_platform.rf_memcpy(&(*bytes)[offset], &profile2D->rf627smart_profile2D->intensity_count, sizeof(profile2D->rf627smart_profile2D->intensity_count));
                     offset+=sizeof(profile2D->rf627smart_profile2D->intensity_count);
@@ -2347,7 +2379,7 @@ rfBool convert_profile2D_to_bytes(rf627_profile2D_t *profile2D, char **bytes, ui
             }
             }
             break;
-
+        }
 
         default:
             break;
@@ -2372,10 +2404,37 @@ uint32_t convert_profile2D_from_bytes(rf627_profile2D_t* profile2D,
 
         if ((rfUint32)data_size > profile_header_size)
         {
+            rf627_old_stream_msg_t header_from_msg = rf627_protocol_old_unpack_header_msg_from_profile_packet((rfUint8*)&bytes[1]);
+            const rfBool is_v1_4 = header_from_msg.proto_version_major == 1 && header_from_msg.proto_version_minor == 4;
+            const rfUint8 data_type = is_v1_4 && header_from_msg.data_type == SPDT_v1_4_ProfilePoly
+                    ? DTY_ProfileNormal : header_from_msg.data_type;
+            if (is_v1_4)
+            {
+                const uint32_t payload_offset = 1 + profile_header_size;
+                const size_t sample_size = data_type == DTY_PixelsNormal ? sizeof(rfUint32) : sizeof(rf627_old_point2D_t);
+                uint32_t count;
+                if (profile2D->type != kRF627_SMART || header_from_msg.data_offset != profile_header_size ||
+                    (header_from_msg.data_type != SPDT_v1_4_Pixels && header_from_msg.data_type != SPDT_v1_4_ProfilePoly) ||
+                    data_size - payload_offset < sizeof(count))
+                    return 0;
+                memory_platform.rf_memcpy(&count, &bytes[payload_offset], sizeof(count));
+                uint32_t remaining = data_size - payload_offset - sizeof(count);
+                if (count > remaining / sample_size)
+                    return 0;
+                if (header_from_msg.flags & 0x01)
+                {
+                    const uint32_t intensity_offset = payload_offset + sizeof(count) + count * sample_size;
+                    uint32_t intensity_count;
+                    if (data_size - intensity_offset < sizeof(intensity_count))
+                        return 0;
+                    memory_platform.rf_memcpy(&intensity_count, &bytes[intensity_offset], sizeof(intensity_count));
+                    if (intensity_count > data_size - intensity_offset - sizeof(intensity_count))
+                        return 0;
+                }
+            }
+
             profile2D->rf627smart_profile2D =
                     memory_platform.rf_calloc(1, sizeof(rf627_smart_profile2D_t));
-
-            rf627_old_stream_msg_t header_from_msg = rf627_protocol_old_unpack_header_msg_from_profile_packet((rfUint8*)&bytes[1]);
 
             profile2D->rf627smart_profile2D->header.data_type = header_from_msg.data_type;
             profile2D->rf627smart_profile2D->header.flags = header_from_msg.flags;
@@ -2410,6 +2469,14 @@ uint32_t convert_profile2D_from_bytes(rf627_profile2D_t* profile2D,
                     profile2D->rf627smart_profile2D->header.v1_1_standart.xemr = header_from_msg.v1_1_standart.xemr;
                     profile2D->rf627smart_profile2D->header.v1_1_standart.discrete_value = header_from_msg.v1_1_standart.discrete_value;
                 }
+            }else if (is_v1_4)
+            {
+                if (header_from_msg.data_type == SPDT_v1_4_ProfilePoly)
+                    memory_platform.rf_memcpy(&profile2D->rf627smart_profile2D->header.v1_4_polynomial,
+                                              &header_from_msg.v1_4_polynomial, sizeof(header_from_msg.v1_4_polynomial));
+                else
+                    memory_platform.rf_memcpy(&profile2D->rf627smart_profile2D->header.v1_4_standart,
+                                              &header_from_msg.v1_4_standart, sizeof(header_from_msg.v1_4_standart));
             }
 
             profile2D->rf627smart_profile2D->header.license_hash = header_from_msg.license_hash;
@@ -2422,7 +2489,7 @@ uint32_t convert_profile2D_from_bytes(rf627_profile2D_t* profile2D,
             profile2D->rf627smart_profile2D->header.bytes_per_point = header_from_msg.bytes_per_point;
 
             offset = 1 + profile2D->rf627smart_profile2D->header.data_offset;
-            switch (profile2D->rf627smart_profile2D->header.data_type)
+            switch (data_type)
             {
             case DTY_ProfileNormal:
             case DTY_ProfileInterpolated:
@@ -2444,13 +2511,24 @@ uint32_t convert_profile2D_from_bytes(rf627_profile2D_t* profile2D,
                 break;
             case DTY_PixelsNormal:
             case DTY_PixelsInterpolated:
+            {
+                const uint32_t pixel_size = is_v1_4 ? sizeof(rfUint32) : sizeof(rfUint16);
+                uint32_t pixel_count;
+                memory_platform.rf_memcpy(&pixel_count, &bytes[offset], sizeof(pixel_count));
+                offset += sizeof(pixel_count);
+                void* pixels = memory_platform.rf_calloc(pixel_count, pixel_size);
+                if (is_v1_4)
+                {
+                    profile2D->rf627smart_profile2D->pixels_v1_4_format.pixels_count = pixel_count;
+                    profile2D->rf627smart_profile2D->pixels_v1_4_format.pixels = pixels;
+                }else
+                {
+                    profile2D->rf627smart_profile2D->pixels_format.pixels_count = pixel_count;
+                    profile2D->rf627smart_profile2D->pixels_format.pixels = pixels;
+                }
 
-                profile2D->rf627smart_profile2D->pixels_format.pixels_count = *(rfUint32*)&bytes[offset];
-                offset += sizeof(profile2D->rf627smart_profile2D->pixels_format.pixels_count);
-                profile2D->rf627smart_profile2D->pixels_format.pixels =
-                        memory_platform.rf_calloc(profile2D->rf627smart_profile2D->pixels_format.pixels_count, sizeof (rfUint16));
-                memory_platform.rf_memcpy(profile2D->rf627smart_profile2D->pixels_format.pixels, &bytes[offset], profile2D->rf627smart_profile2D->pixels_format.pixels_count * 2);
-                offset += profile2D->rf627smart_profile2D->pixels_format.pixels_count * 2;
+                memory_platform.rf_memcpy(pixels, &bytes[offset], pixel_count * pixel_size);
+                offset += pixel_count * pixel_size;
                 if (profile2D->rf627smart_profile2D->header.flags & 0x01){
                     profile2D->rf627smart_profile2D->intensity_count = *(rfUint32*)&bytes[offset];
                     offset += sizeof(profile2D->rf627smart_profile2D->intensity_count);
@@ -2460,6 +2538,7 @@ uint32_t convert_profile2D_from_bytes(rf627_profile2D_t* profile2D,
                     offset += profile2D->rf627smart_profile2D->intensity_count;
                 }
                 break;
+            }
             }
         }
     }
